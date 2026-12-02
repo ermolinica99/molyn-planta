@@ -1180,7 +1180,7 @@ function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;',
 // aplicación adjunta sola lo necesario para reproducirlo (pantalla, dispositivo, últimos avisos y errores, contexto).
 // Solo lo ven quien lo envía y un administrador, que lo gestiona (estado + respuesta). Tabla: incidencias (04_incidencias.sql).
 const Soporte = {
-  cfg:null, avisos:[], errores:[], captura:null, lista:[], enviando:false, filtro:'abiertas',
+  cfg:null, chat:[], bot:null, avisos:[], errores:[], captura:null, lista:[], enviando:false, filtro:'abiertas',
   ESTADOS:{nueva:'Nueva',en_revision:'En revisión',resuelta:'Resuelta',no_posible:'No es posible',mas_datos:'Necesito más datos'},
   COLOR:{nueva:'#B85C38',en_revision:'#3C6375',resuelta:'#2E7D45',no_posible:'#6E7473',mas_datos:'#8A5E12'},
   // cfg: {origen, esAdmin(), autor(), pantalla(), extra(), ui:{abrir(tit), body(html), cerrar()}, grande:boolean}
@@ -1208,25 +1208,62 @@ const Soporte = {
   // ---- pantalla de enviar ----
   abrir(msgError){
     const g=this.cfg.grande, fs=g?'17px':'14px';
-    this.captura=null;
+    this.captura=null; this.chat=[];
     this.cfg.ui.abrir('Informar de un problema');
     const ult=msgError||(this.avisos.slice().reverse().find(a=>a.tipo==='err')||{}).msg||'';
+    const bot=this.bot!==false;
     this.cfg.ui.body(`
-      <div style="font-size:${g?'16px':'13px'};color:var(--muted);margin-bottom:10px">Cuéntanos qué estabas haciendo y qué ha pasado. La aplicación adjunta sola la pantalla, el dispositivo y los últimos avisos.</div>
+      <div style="font-size:${g?'16px':'13px'};color:var(--muted);margin-bottom:10px">Cuéntanos qué estabas haciendo y qué ha pasado.${bot?' El asistente intentará ayudarte al momento; si no puede, lo enviamos a soporte.':''} La aplicación adjunta sola la pantalla, el dispositivo y los últimos avisos.</div>
       ${ult?`<div style="background:var(--red-soft,#F8E2DC);color:var(--red,#B23A22);border-radius:8px;padding:10px 12px;font-size:${g?'15px':'13px'};margin-bottom:10px"><b>Último error en pantalla:</b> ${esc(ult)}</div>`:''}
-      <textarea id="sopTexto" rows="5" placeholder="Por ejemplo: «al lanzar este parte me sale esto»…" style="width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;font-size:${fs};font-family:inherit;resize:vertical">${msgError?esc('Me ha salido este error: '+msgError+'\n\n'):''}</textarea>
+      <div id="sopChat"></div>
+      <textarea id="sopTexto" rows="4" placeholder="Por ejemplo: «al lanzar este parte me sale esto»…" style="width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;font-size:${fs};font-family:inherit;resize:vertical">${msgError?esc('Me ha salido este error: '+msgError+'\n\n'):''}</textarea>
       <div style="display:flex;gap:8px;align-items:center;margin:10px 0;flex-wrap:wrap">
         <label style="${this._btnSec()}cursor:pointer">📷 Adjuntar captura<input id="sopFile" type="file" accept="image/*" style="display:none" onchange="Soporte.archivo(this.files[0])"></label>
         <span id="sopCapEst" style="font-size:${g?'15px':'12px'};color:var(--muted)">También puedes pegar una imagen en el cuadro de texto.</span>
       </div>
       <div id="sopCapImg"></div>
       <div id="sopErr" style="color:var(--red,#B23A22);font-size:${g?'15px':'13px'};min-height:18px"></div>
-      <button id="sopEnviar" class="${g?'btn-ink full':'chip'}" ${g?'':'style="padding:11px 18px"'} onclick="Soporte.enviar()">Enviar</button>
-      ${g?`<button class="btn-ghost full" onclick="Soporte.cfg.ui.cerrar()">Cancelar</button>`:''}
+      <div id="sopBotones"></div>
       <div style="border-top:1px solid var(--border);margin-top:16px;padding-top:12px"><div id="sopMias"><div class="vacio" style="padding:8px 0;text-align:left">Cargando tus incidencias…</div></div></div>`);
+    this.pintarBotones();
     const ta=$('#sopTexto');
     ta.addEventListener('paste',e=>{ const it=[...(e.clipboardData&&e.clipboardData.items||[])].find(i=>i.type.indexOf('image')===0); if(it){ e.preventDefault(); this.archivo(it.getAsFile()); } });
     this.pintarMias();
+  },
+  pintarBotones(pensando){
+    const g=this.cfg.grande, bot=this.bot!==false, hayChat=this.chat.length>0, el=$('#sopBotones'); if(!el) return;
+    const pri=g?'btn-ink full':'chip', sec=g?'btn-ghost full':'chip', ss=g?'':'style="background:var(--surf2);color:var(--ink);border:1px solid var(--border)"';
+    el.innerHTML=`<div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${bot?`<button id="sopPreg" class="${pri}" ${g?'':'style="padding:11px 18px"'} ${pensando?'disabled':''} onclick="Soporte.preguntar()">${hayChat?'Responder al asistente':'Preguntar al asistente'}</button>`:''}
+      <button id="sopEnviar" class="${bot?sec:pri}" ${bot?ss:(g?'':'style="padding:11px 18px"')} onclick="Soporte.enviar()">${hayChat?'No se ha resuelto: enviar a soporte':(bot?'Enviar directamente a soporte':'Enviar')}</button>
+      ${hayChat?`<button class="${sec}" ${ss} onclick="Soporte.cfg.ui.cerrar()">Ya está resuelto</button>`:(g?`<button class="btn-ghost full" onclick="Soporte.cfg.ui.cerrar()">Cancelar</button>`:'')}</div>`;
+  },
+  // ---- asistente (función soporte-bot en Supabase): explica la aplicación; no hace cambios ----
+  pintarChat(pensando){
+    const el=$('#sopChat'); if(!el) return; const g=this.cfg.grande;
+    el.innerHTML=this.chat.map(m=>`<div style="display:flex;justify-content:${m.role==='user'?'flex-end':'flex-start'};margin-bottom:8px"><div style="max-width:90%;background:${m.role==='user'?'var(--surf2)':'#E1EAEF'};border-radius:10px;padding:9px 12px;font-size:${g?'16px':'13px'};white-space:pre-wrap;word-break:break-word">${m.role==='user'?'':'<div style="font-size:'+(g?'13px':'11px')+';color:var(--muted);margin-bottom:3px">Asistente</div>'}${esc(m.content)}</div></div>`).join('')
+      +(pensando?`<div style="color:var(--muted);font-size:${g?'15px':'13px'};margin-bottom:8px">El asistente está pensando…</div>`:'');
+    el.scrollIntoView&&el.lastElementChild&&el.lastElementChild.scrollIntoView({block:'nearest'});
+  },
+  async preguntar(){
+    const ta=$('#sopTexto'), t=(ta.value||'').trim(), err=$('#sopErr');
+    if(!t){ err.textContent='Escribe tu pregunta o qué ha pasado.'; return; }
+    err.textContent=''; ta.value=''; this.chat.push({role:'user',content:t.slice(0,2000)});
+    this.pintarChat(true); this.pintarBotones(true);
+    try{
+      const ctx=this.contexto();
+      const {data,error}=await sb.functions.invoke('soporte-bot',{body:{app:this.cfg.origen,mensajes:this.chat.slice(-12),
+        contexto:{pantalla:ctx.pantalla,avisos_recientes:ctx.avisos_recientes.slice(-5),errores_recientes:ctx.errores_recientes.slice(-3),usuario:ctx.usuario?{rol:ctx.usuario.rol,tipo:ctx.usuario.tipo}:null}}});
+      if(error){ const st=error.context&&error.context.status; const e=new Error(st===429?'cupo':st===404||/Failed to send|fetch/i.test(error.message||'')?'no_disponible':(error.message||'error')); e.st=st; throw e; }
+      if(!data||!data.respuesta) throw new Error('vacia');
+      this.chat.push({role:'assistant',content:String(data.respuesta)});
+    }catch(e){
+      this.chat.pop(); ta.value=t;
+      if(e.message==='cupo') err.textContent='Has hecho muchas preguntas hoy. Envíalo a soporte y te responderán.';
+      else if(e.message==='no_disponible'||e.st===404){ this.bot=false; err.textContent='El asistente no está disponible ahora. Puedes enviarlo a soporte.'; }
+      else err.textContent='El asistente no ha podido responder. Puedes intentarlo otra vez o enviarlo a soporte.';
+    }
+    this.pintarChat(false); this.pintarBotones(false);
   },
   _btnSec(){ return this.cfg.grande?'background:var(--surf2);color:var(--ink);border-radius:8px;padding:14px 16px;font-weight:700;font-size:16px;':'background:var(--surf2);color:var(--ink);border:1px solid var(--border);border-radius:6px;padding:9px 14px;font-weight:600;font-size:13px;'; },
   // reduce la imagen (lado mayor 1280 px, JPEG 70 %) para que ocupe poco
@@ -1248,9 +1285,14 @@ const Soporte = {
   },
   async enviar(){
     if(this.enviando) return;
-    const texto=($('#sopTexto').value||'').trim(), err=$('#sopErr');
+    let texto=($('#sopTexto').value||'').trim(); const err=$('#sopErr');
+    const conv=this.chat||[];
+    // tras hablar con el asistente: el texto de la incidencia es la primera pregunta (más lo que se haya escrito ahora)
+    if(conv.length){ const prim=(conv.find(m=>m.role==='user')||{}).content||''; texto=(prim+(texto?'\n\n'+texto:'')).trim(); }
     if(!texto){ err.textContent='Cuéntanos qué ha pasado.'; return; }
-    const fila={origen:this.cfg.origen,autor:(this.cfg.autor&&this.cfg.autor())||null,texto:texto.slice(0,6000),contexto:this.contexto(),captura:this.captura||null};
+    const ctx=this.contexto();
+    if(conv.length){ ctx.asistente_no_resolvio=true; ctx.conversacion_asistente=conv.map(m=>(m.role==='user'?'Usuario: ':'Asistente: ')+m.content).join('\n').slice(0,6000); }
+    const fila={origen:this.cfg.origen,autor:(this.cfg.autor&&this.cfg.autor())||null,texto:texto.slice(0,6000),contexto:ctx,captura:this.captura||null};
     this.enviando=true; $('#sopEnviar').disabled=true; err.textContent='';
     try{
       const {error}=await sb.from('incidencias').insert(fila);
