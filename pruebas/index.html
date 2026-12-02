@@ -1290,19 +1290,12 @@ const Soporte = {
     }catch(e){ box.innerHTML=''; }
   },
   filaMia(i){
-    const g=this.cfg.grande, f=new Date(i.creada_at).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
-    return `<div style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;font-size:${g?'15px':'13px'}">
+    const g=this.cfg.grande, f=new Date(i.actualizada_at||i.creada_at).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    return `<div onclick="Soporte.detalle(${i.id})" style="border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-bottom:8px;font-size:${g?'15px':'13px'};cursor:pointer">
       <div style="display:flex;justify-content:space-between;gap:8px"><span style="color:var(--muted)">#${i.id} · ${f}</span><b style="color:${this.COLOR[i.estado]||'inherit'}">${esc(this.ESTADOS[i.estado]||i.estado)}</b></div>
-      <div style="margin-top:4px;white-space:pre-wrap">${esc(String(i.texto).slice(0,160))}${String(i.texto).length>160?'…':''}</div>
-      ${i.respuesta?`<div style="margin-top:6px;background:var(--surf2);border-radius:6px;padding:8px 10px"><b>Respuesta:</b> ${esc(i.respuesta)}</div>`:''}
-      ${i.estado==='mas_datos'?`<div style="margin-top:8px"><textarea id="sopAdd${i.id}" rows="2" placeholder="Añade la información que te piden…" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;font-family:inherit;font-size:${g?'15px':'13px'}"></textarea>
-        <button class="${g?'btn-ink':'chip'}" style="${g?'padding:12px 16px;min-height:0;font-size:16px;':'padding:8px 14px;'}margin-top:6px" onclick="Soporte.anadir(${i.id})">Enviar información</button></div>`:''}
+      <div style="margin-top:4px;white-space:pre-wrap">${esc(String(i.texto).slice(0,120))}${String(i.texto).length>120?'…':''}</div>
+      ${i.respuesta?`<div style="margin-top:6px;color:var(--muted)">↳ ${esc(String(i.respuesta).slice(0,100))}</div>`:''}
     </div>`;
-  },
-  async anadir(id){
-    const t=($('#sopAdd'+id).value||'').trim(); if(!t){ toast('Escribe algo','err'); return; }
-    try{ const {error}=await sb.rpc('incidencia_anadir',{p_id:id,p_texto:t}); if(error) throw error; toast('Información enviada','ok'); this.pintarMias(); }
-    catch(e){ toast('No se pudo enviar: '+(e.message||e),'err'); }
   },
   // ---- administrador: gestión (solo Oficina) ----
   async refrescarInsignia(){
@@ -1329,42 +1322,53 @@ const Soporte = {
         :`<div class="vacio">${adm?'No hay incidencias '+(this.filtro==='abiertas'?'abiertas':''):'No has enviado ninguna incidencia'}.</div>`);
     }catch(e){ const m=String(e.message||e); box.innerHTML='<div class="vacio">'+(/incidencias/.test(m)&&/(relation|schema cache|does not exist)/i.test(m)?'Falta aplicar 04_incidencias.sql en la base de datos.':'Error: '+esc(m))+'</div>'; }
   },
+  // conversación: el texto original es el primer mensaje; después, las respuestas de soporte y las de quien la envió
+  burbujas(i,msgs){
+    const g=this.cfg.grande, fs=g?'15px':'13px', fh=d=>new Date(d).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});
+    const b=(de,autor,fecha,txt)=>`<div style="display:flex;justify-content:${de==='admin'?'flex-start':'flex-end'};margin-bottom:8px"><div style="max-width:88%;background:${de==='admin'?'#E1EAEF':'var(--surf2)'};border-radius:10px;padding:9px 12px;font-size:${fs}">
+      <div style="font-size:${g?'13px':'11px'};color:var(--muted);margin-bottom:3px">${de==='admin'?'Soporte':esc(autor||'')} · ${fh(fecha)}</div><div style="white-space:pre-wrap;word-break:break-word">${esc(txt)}</div></div></div>`;
+    return b('usuario',i.autor,i.creada_at,i.texto)+msgs.map(m=>b(m.de,m.autor,m.creado_at,m.texto)).join('');
+  },
   async detalle(id){
     this.cfg.ui.abrir('Incidencia #'+id);
     try{
       const {data:fl,error}=await sb.from('incidencias').select('*').eq('id',id).limit(1);
       if(error) throw error;
       const i=fl&&fl[0]; if(!i) throw new Error('no se encuentra la incidencia');
-      const adm=this.cfg.esAdmin(), est=this.ESTADOS;
-      this._det=i;
+      const {data:msgs,error:e2}=await sb.from('incidencia_mensajes').select('*').eq('incidencia_id',id).order('creado_at',{ascending:true});
+      if(e2) throw e2;
+      const adm=this.cfg.esAdmin(), est=this.ESTADOS, g=this.cfg.grande, cerrada=['resuelta','no_posible'].includes(i.estado);
+      this._det=i; this._msgs=msgs||[];
+      const caja=`<textarea id="incResp" rows="3" placeholder="${adm?'Tu respuesta (opcional si solo cambias el estado)':'Escribe tu respuesta…'}" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:${g?'16px':'14px'}"></textarea>`;
       this.cfg.ui.body(`
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px">${new Date(i.creada_at).toLocaleString('es-ES')} · ${i.origen==='planta'?'Planta':'Oficina'} · <b>${esc(i.autor||'')}</b> · <b style="color:${this.COLOR[i.estado]}">${esc(est[i.estado]||i.estado)}</b></div>
-        <div style="white-space:pre-wrap;font-size:14px;background:var(--surf2);border-radius:8px;padding:12px;margin-bottom:12px">${esc(i.texto)}</div>
-        ${i.captura?`<a href="${i.captura}" target="_blank"><img src="${i.captura}" style="max-width:100%;border-radius:8px;border:1px solid var(--border);margin-bottom:12px"></a>`:''}
-        <details style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Información técnica adjunta</summary>
-          <pre style="font-size:11px;white-space:pre-wrap;word-break:break-word;background:var(--surf2);border-radius:8px;padding:10px;margin-top:8px;max-height:260px;overflow:auto">${esc(JSON.stringify(i.contexto,null,2))}</pre></details>
+        <div style="font-size:${g?'14px':'12px'};color:var(--muted);margin-bottom:8px">${new Date(i.creada_at).toLocaleString('es-ES')} · ${i.origen==='planta'?'Planta':'Oficina'} · <b style="color:${this.COLOR[i.estado]}">${esc(est[i.estado]||i.estado)}</b></div>
+        ${this.burbujas(i,this._msgs)}
+        ${i.captura?`<a href="${i.captura}" target="_blank"><img src="${i.captura}" style="max-width:100%;border-radius:8px;border:1px solid var(--border);margin:4px 0 12px"></a>`:''}
+        ${adm?`<details style="margin-bottom:12px"><summary style="cursor:pointer;font-weight:700;font-size:13px">Información técnica adjunta</summary>
+          <pre style="font-size:11px;white-space:pre-wrap;word-break:break-word;background:var(--surf2);border-radius:8px;padding:10px;margin-top:8px;max-height:260px;overflow:auto">${esc(JSON.stringify(i.contexto,null,2))}</pre></details>`:''}
         ${adm?`<div style="border-top:1px solid var(--border);padding-top:12px">
-          <div style="font-weight:700;font-size:13px;margin-bottom:6px">Estado y respuesta</div>
-          <select id="incEst" style="padding:9px 10px;border:1px solid var(--border);border-radius:6px;font-family:inherit;margin-bottom:8px">${Object.keys(est).map(k=>`<option value="${k}" ${k===i.estado?'selected':''}>${est[k]}</option>`).join('')}</select>
-          <textarea id="incResp" rows="3" placeholder="Respuesta para quien la envió (opcional)" style="width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;font-size:14px">${esc(i.respuesta||'')}</textarea>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
-            <button class="chip" onclick="Soporte.guardarEstado(${i.id})">Guardar</button>
+          ${caja}
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+            <select id="incEst" style="padding:9px 10px;border:1px solid var(--border);border-radius:6px;font-family:inherit">${Object.keys(est).map(k=>`<option value="${k}" ${k===i.estado?'selected':''}>${est[k]}</option>`).join('')}</select>
+            <button class="chip" onclick="Soporte.responder(${i.id})">Enviar / guardar</button>
             <button class="chip" style="background:var(--surf2);color:var(--ink);border:1px solid var(--border)" onclick="Soporte.copiar()">Copiar informe</button>
             <button class="chip" style="background:var(--surf2);color:var(--red);border:1px solid var(--border);margin-left:auto" onclick="Soporte.borrar(${i.id})">Borrar</button></div></div>`
-        :(i.respuesta?`<div style="background:var(--surf2);border-radius:8px;padding:10px 12px"><b>Respuesta:</b> ${esc(i.respuesta)}</div>`:'')}`);
+        :(cerrada?`<div style="background:var(--surf2);border-radius:8px;padding:10px 12px;font-size:${g?'15px':'13px'}">Esta incidencia está <b>${esc(est[i.estado].toLowerCase())}</b>. Si sigue el problema, envía una nueva.</div>`
+          :`<div style="border-top:1px solid var(--border);padding-top:12px">${caja}<button class="${g?'btn-ink full':'chip'}" ${g?'':'style="margin-top:10px"'} onclick="Soporte.responder(${i.id})">Responder</button></div>`)}
+        ${adm?'':`<button class="${g?'btn-ghost full':'chip'}" ${g?'':'style="background:var(--surf2);color:var(--ink);margin-top:10px"'} onclick="Soporte.abrir()">← Volver</button>`}`);
+      const bd=$('#modalBody')||$('#soporteBody'); if(bd) bd.scrollTop=bd.scrollHeight;
     }catch(e){ this.cfg.ui.body('<div class="vacio">Error: '+esc(e.message||e)+'</div>'); }
   },
-  async guardarEstado(id){
-    const estado=$('#incEst').value, respuesta=($('#incResp').value||'').trim()||null;
+  async responder(id){
+    const adm=this.cfg.esAdmin(), texto=($('#incResp').value||'').trim(), estado=adm?$('#incEst').value:null;
+    if(!adm&&!texto){ toast('Escribe algo','err'); return; }
+    if(adm&&!texto&&estado===(this._det||{}).estado){ toast('No hay nada que guardar','err'); return; }
     try{
-      const prev=this._det||{};
-      const upd={estado,respuesta,actualizada_at:new Date().toISOString()};
-      if(respuesta!==(prev.respuesta||null)) upd.respondida_at=new Date().toISOString();
-      const {data,error}=await sb.from('incidencias').update(upd).eq('id',id).select('id');
+      const {error}=await sb.rpc('incidencia_responder',{p_id:id,p_texto:texto||null,p_estado:estado});
       if(error) throw error;
-      if(!data||!data.length) throw new Error('la base de datos no ha dejado guardarlo (¿eres administrador?)');
-      toast('Guardado','ok'); this.cfg.ui.cerrar(); this.verLista();
-    }catch(e){ toast('No se pudo guardar: '+(e.message||e),'err'); }
+      toast(adm?'Guardado':'Respuesta enviada','ok');
+      if(adm){ this.detalle(id); this.verLista(); } else this.detalle(id);
+    }catch(e){ toast('No se pudo enviar: '+(e.message||e),'err'); }
   },
   async borrar(id){
     if(!confirm('¿Borrar esta incidencia para siempre?')) return;
