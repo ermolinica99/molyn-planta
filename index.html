@@ -2053,7 +2053,7 @@ function beep(ok,dbl){
 //  VISTA ENCARGADO
 // ============================================================
 const Enc = {
-  user:null, sec:'consumo', cart:new Map(), cam:null, camOn:false,
+  user:null, sec:'consumo', cart:new Map(), sust:new Map(), cam:null, camOn:false,
   lastScan:{code:null,t:0}, mad:2, prodMap:{}, ajTipo:'alta',
   stockData:[], ticking:false,
 
@@ -2114,7 +2114,17 @@ const Enc = {
     let u=null, notFound=false;
     try{ const {data,error}=await sb.from('unidades').select('id,ot,sku,estado,fabricada_at').eq('id',code).limit(1); if(error) u=null; else if(data&&data.length) u=data[0]; else notFound=true; }
     catch(e){ u=null; }
-    if(notFound){ toast('Código no reconocido: '+code,'err'); beep(false); return; }
+    if(notFound){
+      // la etiqueta ya no existe (p. ej. sobraba y se quitó de la OT): si la OT tiene stock, se ofrece consumir otra unidad suya
+      if(this.sust.has(code)){ toast(code+' ya se sustituyó por '+this.sust.get(code),'err'); beep(false); return; }
+      const s=await this.buscarSustituta(code);
+      if(!s){ toast('Código no reconocido: '+code,'err'); beep(false); return; }
+      const enMad=s.fabricada_at && Date.now()<new Date(s.fabricada_at).getTime()+this.mad*86400000;
+      if(!confirm('La etiqueta '+code+' ya no existe (se retiró de la OT).\n\n¿Consumir en su lugar la unidad '+s.id+' (la más antigua de '+s.ot+' en stock)?'+(enMad?'\n\n⚠️ Ojo: todavía está en MADURACIÓN.':'')+'\n\nQuedará registrado.')){ beep(false); return; }
+      this.sust.set(code,s.id);
+      this.cart.set(s.id,{unidad_id:s.id,ot:s.ot,sku:s.sku,nombre:this.prodMap[s.sku]||s.sku,sustituye:code});
+      beep(true); this.renderCart(); return;
+    }
     if(u){
       if(u.estado!=='stock'){ toast(u.estado==='pendiente'?'Aún no fabricada':'No consumible ('+u.estado+')','err'); beep(false); return; }
       if(u.fabricada_at){
@@ -2130,7 +2140,19 @@ const Enc = {
     }
     beep(true); this.renderCart();
   },
-  removeCart(code){ this.cart.delete(code); this.renderCart(); },
+  // unidad de la misma OT, en stock y más antigua, que no esté ya en la lista (null si no hay o el código no es de una OT)
+  async buscarSustituta(code){
+    const m=/^(OT\d+)-\d+$/.exec(code); if(!m) return null;
+    try{
+      const {data,error}=await sb.from('unidades').select('id,ot,sku,estado,fabricada_at').eq('ot',m[1]).eq('estado','stock').order('fabricada_at',{ascending:true}).order('id',{ascending:true}).limit(60);
+      if(error||!data) return null;
+      return data.find(x=>!this.cart.has(x.id))||null;
+    }catch(e){ return null; }
+  },
+  removeCart(code){
+    const it=this.cart.get(code); if(it&&it.sustituye) this.sust.delete(it.sustituye);
+    this.cart.delete(code); this.renderCart();
+  },
   renderCart(){
     const arr=[...this.cart.values()];
     $('#cartCount').textContent=arr.length;
@@ -2138,7 +2160,7 @@ const Enc = {
     $('#btnAceptar').disabled=arr.length===0;
     $('#btnAceptar').textContent=arr.length? `Aceptar consumo (${arr.length})`:'Aceptar consumo';
     $('#cartList').innerHTML=arr.map(it=>`<div class="urow">
-      <div style="min-width:0"><div class="uid">${esc(it.unidad_id)}</div><div class="usub">${esc(it.nombre)} · ${esc(it.ot)}</div></div>
+      <div style="min-width:0"><div class="uid">${esc(it.unidad_id)}</div><div class="usub">${esc(it.nombre)} · ${esc(it.ot)}${it.sustituye?' · en lugar de '+esc(it.sustituye):''}</div></div>
       <button class="btn-ghost sm" data-uid="${esc(it.unidad_id)}" onclick="Enc.removeCart(this.dataset.uid)">${ICO.x}</button></div>`).join('');
   },
   async aceptarConsumo(){
@@ -2148,7 +2170,9 @@ const Enc = {
     const now=new Date().toISOString();
     for(const it of arr){
       qConsumir(it.unidad_id,now); // consume la unidad y, solo si se consumió, descuenta su reserva
+      if(it.sustituye) qInsert('consumos_sustituidos',{etiqueta:it.sustituye,unidad_id:it.unidad_id,ot:it.ot,sku:it.sku,usuario:(this.user&&this.user.nombre)||null});
     }
+    this.sust.clear();
     toast(arr.length+' en cola de consumo','ok'); beep(true,true);
     this.cart.clear(); this.renderCart();
   },
