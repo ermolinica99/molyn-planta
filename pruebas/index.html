@@ -1033,6 +1033,25 @@ window.addEventListener('offline', ()=>{ Q.badge(); toast('Sin conexión — se 
 
 const $ = s => document.querySelector(s);
 let _toastT=null;
+// avisos de escaneo: el mismo mensaje repetido en 30 s no vuelve a salir (solo suena el pitido)
+const _escRep=new Map();
+function avisoEscaneo(msg){ const n=Date.now(), p=_escRep.get(msg); _escRep.set(msg,n); if(p&&n-p<30000) return; toast(msg,'err'); }
+function fechaHoraES(d){ try{ return new Date(d).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }catch(e){ return ''; } }
+// mensaje claro para una etiqueta OTxxxxx-nnnn que no existe: mira cómo está su OT
+async function porQueNoExiste(code){
+  const m=/^(OT\d+)-\d+$/.exec(String(code)); const base='Código no reconocido: '+code;
+  if(!m) return base;
+  try{
+    const {data,error}=await sb.from('ordenes').select('estado,cerrada_at').eq('ot',m[1]).limit(1);
+    if(error) return base;
+    const o=data&&data[0];
+    if(!o) return code+': la '+m[1]+' no existe. Destruye la etiqueta.';
+    const cuando=o.cerrada_at?' el '+fechaHoraES(o.cerrada_at):'';
+    if(o.estado==='anulada') return code+': la '+m[1]+' fue ANULADA'+cuando+'. Destruye la etiqueta.';
+    if(o.estado==='cerrada') return code+': esta unidad ya no existe, la '+m[1]+' se cerró'+cuando+' sin ella. Destruye la etiqueta.';
+    return base;
+  }catch(e){ return base; }
+}
 function toast(msg, type){const t=$('#toast');t.textContent=msg;t.className='toast show '+(type||'');clearTimeout(_toastT);
   let ms=type==='err'?4000:2200;
   if(typeof Soporte!=='undefined'){ Soporte.aviso(msg,type);
@@ -1660,7 +1679,7 @@ const Op = {
       const {data,error}=await sb.from('unidades').select('id,ot,sku,estado').eq('id',code).limit(1);
       if(error) u=null; else if(data && data.length) u=data[0]; else notFound=true;
     }catch(e){ u=null; }
-    if(notFound){ toast('Código no reconocido: '+code,'err'); beep(false); return; }
+    if(notFound){ avisoEscaneo(await porQueNoExiste(code)); beep(false); return; }
     if(u){
       if(u.estado!=='pendiente'){
         toast(u.estado==='stock'?'Esa unidad ya está fabricada':'Unidad '+u.estado+', no válida','err'); beep(false); return;
@@ -2209,15 +2228,15 @@ const Enc = {
   manualConsumo(){ const c=$('#manualC').value.trim().toUpperCase(); if(c){ $('#manualC').value=''; this.addCart(c); } },
   async addCart(code){
     code=String(code).trim().toUpperCase();
-    if(this.cart.has(code)){ toast('Ya está en la lista','err'); return; }
+    if(this.cart.has(code)){ avisoEscaneo(code+': ya está en la lista'); return; }
     let u=null, notFound=false;
-    try{ const {data,error}=await sb.from('unidades').select('id,ot,sku,estado,fabricada_at').eq('id',code).limit(1); if(error) u=null; else if(data&&data.length) u=data[0]; else notFound=true; }
+    try{ const {data,error}=await sb.from('unidades').select('id,ot,sku,estado,fabricada_at,consumida_at').eq('id',code).limit(1); if(error) u=null; else if(data&&data.length) u=data[0]; else notFound=true; }
     catch(e){ u=null; }
     if(notFound){
       // la etiqueta ya no existe (p. ej. sobraba y se quitó de la OT): si la OT tiene stock, se ofrece consumir otra unidad suya
       if(this.sust.has(code)){ toast(code+' ya se sustituyó por '+this.sust.get(code),'err'); beep(false); return; }
       const s=await this.buscarSustituta(code);
-      if(!s){ toast('Código no reconocido: '+code,'err'); beep(false); return; }
+      if(!s){ avisoEscaneo(await porQueNoExiste(code)); beep(false); return; }
       const enMad=s.fabricada_at && Date.now()<new Date(s.fabricada_at).getTime()+this.mad*86400000;
       if(!confirm('La etiqueta '+code+' ya no existe (se retiró de la OT).\n\n¿Consumir en su lugar la unidad '+s.id+' (la más antigua de '+s.ot+' en stock)?'+(enMad?'\n\n⚠️ Ojo: todavía está en MADURACIÓN.':'')+'\n\nQuedará registrado.')){ beep(false); return; }
       this.sust.set(code,s.id);
@@ -2225,7 +2244,7 @@ const Enc = {
       beep(true); this.renderCart(); return;
     }
     if(u){
-      if(u.estado!=='stock'){ toast(u.estado==='pendiente'?'Aún no fabricada':'No consumible ('+u.estado+')','err'); beep(false); return; }
+      if(u.estado!=='stock'){ avisoEscaneo(u.estado==='pendiente'?code+': aún no fabricada':code+': no consumible ('+u.estado+(u.estado==='consumida'&&u.consumida_at?' el '+fechaHoraES(u.consumida_at):'')+')'); beep(false); return; }
       if(u.fabricada_at){
         const dispo=new Date(u.fabricada_at).getTime()+this.mad*86400000;
         if(Date.now()<dispo){
