@@ -681,7 +681,9 @@ input,.uid,.det-row .v{-webkit-user-select:text;user-select:text}
 <script>
 const SUPABASE_URL = ES_PRUEBAS ? "https://iqxstbjqjycsmlpdpwza.supabase.co" : "https://kmfdywyeesybqqfmfxys.supabase.co";
 const SUPABASE_KEY = ES_PRUEBAS ? "sb_publishable_2iYIXB64r_-To-qIP98npw_7m8cD5yO" : "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImttZmR5d3llZXN5YnFxZm1meHlzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODQyNTA0MDMsImV4cCI6MjA5OTgyNjQwM30.dDrPPvqxqWBqFTA5FNC3YLAVK53nm8V2tn5JKHN9ve4";
-const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+const _ascii=s=>String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^\x20-\x7e]/g,'?').slice(0,80);
+// cada petición lleva el nombre de quien actúa (x-actor): la base de datos lo anota en el registro de movimientos
+const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY,{global:{fetch:(u,o)=>{ o=o||{}; const h=new Headers(o.headers||{}); try{ let a=''; if(typeof Enc!=='undefined'&&Enc.user) a='Encargado '+(Enc.user.nombre||''); else if(typeof Op!=='undefined'&&Op.user) a='Puesto '+(Op.user.nombre||''); if(a) h.set('x-actor',_ascii(a)); h.set('x-app','planta'); }catch(e){} return fetch(u,{...o,headers:h}); }}});
 
 // ============================================================
 //  ICONOS (SVG de línea — sustituyen a los emoji)
