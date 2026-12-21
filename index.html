@@ -162,6 +162,7 @@ main{padding:14px 16px calc(40px + env(safe-area-inset-bottom));max-width:900px;
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .toast.err{background:var(--red)}
 .toast.ok{background:var(--green)}
+.toast.warn{background:#8a6412}
 .toast.err.show{pointer-events:auto}
 .toast-avisar{display:block;margin:10px auto 0;background:rgba(255,255,255,.22);color:#fff;border:2px solid rgba(255,255,255,.55);border-radius:var(--pill);padding:9px 18px;font-size:15px;font-weight:700}
 
@@ -932,6 +933,8 @@ let _toastT=null;
 // avisos de escaneo: el mismo mensaje repetido en 30 s no vuelve a salir (solo suena el pitido)
 const _escRep=new Map();
 function avisoEscaneo(msg){ const n=Date.now(), p=_escRep.get(msg); _escRep.set(msg,n); if(p&&n-p<30000) return; toast(msg,'err'); }
+// repetidos normales del escaneo (ya en la lista, ya consumida): aviso ámbar, sin botón de incidencia
+function avisoSuave(msg){ const n=Date.now(), p=_escRep.get(msg); _escRep.set(msg,n); if(p&&n-p<30000) return; toast(msg,'warn'); }
 function fechaHoraES(d){ try{ return new Date(d).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }catch(e){ return ''; } }
 // mensaje claro para una etiqueta OTxxxxx-nnnn que no existe: mira cómo está su OT
 async function porQueNoExiste(code){
@@ -2075,7 +2078,7 @@ function beep(ok,dbl){
 // ============================================================
 const Enc = {
   user:null, sec:'consumo', cart:new Map(), sust:new Map(), cam:null, camOn:false,
-  lastScan:{code:null,t:0}, mad:2, prodMap:{}, ajTipo:'alta',
+  lastScan:{code:null,t:0}, visto:new Map(), hechos:new Set(), mad:2, prodMap:{}, ajTipo:'alta',
   stockData:[], ticking:false,
 
   async init(u){
@@ -2131,7 +2134,8 @@ const Enc = {
   manualConsumo(){ const c=$('#manualC').value.trim().toUpperCase(); if(c){ $('#manualC').value=''; this.addCart(c); } },
   async addCart(code){
     code=String(code).trim().toUpperCase();
-    if(this.cart.has(code)){ avisoEscaneo(code+': ya está en la lista'); return; }
+    if(this.cart.has(code)){ avisoSuave(code+': ya está en la lista'); return; }
+    if(this.hechos.has(code)){ avisoSuave(code+': ya la has consumido hace un momento'); return; }
     let u=null, notFound=false;
     try{ const {data,error}=await sb.from('unidades').select('id,ot,sku,estado,fabricada_at,consumida_at').eq('id',code).limit(1); if(error) u=null; else if(data&&data.length) u=data[0]; else notFound=true; }
     catch(e){ u=null; }
@@ -2147,6 +2151,7 @@ const Enc = {
       beep(true); this.renderCart(); return;
     }
     if(u){
+      if(u.estado==='consumida'){ avisoSuave(code+': ya estaba consumida'+(u.consumida_at?' (el '+fechaHoraES(u.consumida_at)+')':'')); beep(false); return; }
       if(u.estado!=='stock'){ avisoEscaneo(u.estado==='pendiente'?code+': aún no fabricada':code+': no consumible ('+u.estado+(u.estado==='consumida'&&u.consumida_at?' el '+fechaHoraES(u.consumida_at):'')+')'); beep(false); return; }
       if(u.fabricada_at){
         const dispo=new Date(u.fabricada_at).getTime()+this.mad*86400000;
@@ -2191,6 +2196,7 @@ const Enc = {
     const now=new Date().toISOString();
     for(const it of arr){
       qConsumir(it.unidad_id,now); // consume la unidad y, solo si se consumió, descuenta su reserva
+      this.hechos.add(it.unidad_id); if(it.sustituye) this.hechos.add(it.sustituye);
       if(it.sustituye) qInsert('consumos_sustituidos',{etiqueta:it.sustituye,unidad_id:it.unidad_id,ot:it.ot,sku:it.sku,usuario:(this.user&&this.user.nombre)||null});
     }
     this.sust.clear();
@@ -2666,7 +2672,10 @@ const Enc = {
     try{
       this.cam=new Html5Qrcode(el,{verbose:false}); this.camSec=this.sec;
       const cfg={fps:10,qrbox:{width:230,height:230},aspectRatio:1.0};
-      const onScan=txt=>{ const now=Date.now(); if(txt===this.lastScan.code && now-this.lastScan.t<3000) return; this.lastScan={code:txt,t:now}; rec?this.recScan(txt):this.addCart(txt); };
+      const onScan=txt=>{ const now=Date.now();
+        // en Consumo una etiqueta que sigue delante de la cámara se lee una sola vez (hasta que se aparta 3 s)
+        if(!rec){ const antes=this.visto.get(txt); this.visto.set(txt,now); if(antes&&now-antes<3000) return; this.addCart(txt); return; }
+        if(txt===this.lastScan.code && now-this.lastScan.t<3000) return; this.lastScan={code:txt,t:now}; this.recScan(txt); };
       try{ await this.cam.start({facingMode:'environment'},cfg,onScan,()=>{}); }
       catch(e1){ const cams=await Html5Qrcode.getCameras(); if(cams&&cams.length){ await this.cam.start(cams[cams.length-1].id,cfg,onScan,()=>{}); } else throw e1; }
       this.camOn=true; $(rec?'#camBtnI':'#camBtnC').innerHTML=ICO.camOff+'Apagar';
